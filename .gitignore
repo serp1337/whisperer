@@ -1,0 +1,23 @@
+# Build artefacts
+.build/
+build/
+*.o
+*.dSYM/
+
+# macOS
+.DS_Store
+
+# Never commit these. Nothing in the project creates them today — the list is here so a
+# stray file later cannot slip in unnoticed. The API key lives in the keychain and the
+# signing certificate is generated locally by tools/make-signing-cert.sh; neither one
+# belongs in the repository.
+*.p12
+*.pem
+*.key
+*.cer
+*.certSigningRequest
+*.provisionprofile
+.env
+.env.*
+secrets.*
+**/history.dat

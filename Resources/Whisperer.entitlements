@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Hardened runtime blocks microphone access unless it is asked for explicitly. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+
+	<!-- Everything below is deliberately ABSENT, and should stay that way:
+	     - com.apple.security.cs.allow-dyld-environment-variables
+	     - com.apple.security.cs.disable-library-validation
+	     - com.apple.security.cs.allow-unsigned-executable-memory
+	     - com.apple.security.get-task-allow
+	     Each one re-opens the code injection / debugger attach hole that enabling the
+	     hardened runtime is meant to close. The app loads no third-party code, so it
+	     needs none of them. -->
+</dict>
+</plist>
