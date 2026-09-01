@@ -42,6 +42,7 @@ final class Settings {
 
     private enum Key {
         static let model = "model"
+        static let inputDeviceUID = "inputDeviceUID"
         static let language = "language"
         static let prompt = "prompt"
         static let outputMode = "outputMode"
@@ -59,6 +60,7 @@ final class Settings {
     private init() {
         defaults.register(defaults: [
             Key.model: TranscriptionModel.whisper1.rawValue,
+            Key.inputDeviceUID: "",      // empty = follow the system default input
             Key.language: "",            // empty = auto-detect
             Key.prompt: "",
             Key.outputMode: OutputMode.pasteIntoFocusedApp.rawValue,
@@ -82,6 +84,17 @@ final class Settings {
     var model: TranscriptionModel {
         get { TranscriptionModel(rawValue: defaults.string(forKey: Key.model) ?? "") ?? .whisper1 }
         set { defaults.set(newValue.rawValue, forKey: Key.model) }
+    }
+
+    /// CoreAudio UID of the microphone to record from, or `nil` to follow whatever the
+    /// system default input is. A UID rather than an `AudioDeviceID` because device IDs
+    /// are reassigned across reboots and replugs.
+    var inputDeviceUID: String? {
+        get {
+            let value = (defaults.string(forKey: Key.inputDeviceUID) ?? "").trimmingCharacters(in: .whitespaces)
+            return value.isEmpty ? nil : value
+        }
+        set { defaults.set(newValue ?? "", forKey: Key.inputDeviceUID) }
     }
 
     /// ISO-639-1 code passed to the API, or `nil` to let the model auto-detect.

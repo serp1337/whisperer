@@ -74,6 +74,10 @@ final class AudioRecorder {
         }
 
         let input = engine.inputNode
+        applyPreferredInputDevice(to: input)
+
+        // Read the format only after the device is chosen — it belongs to the device, and
+        // reading it first would cache the format of whichever microphone was there before.
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0 else {
             throw AudioRecorderError.engineFailed("микрофон недоступен")
@@ -133,6 +137,20 @@ final class AudioRecorder {
 
         startedAt = CFAbsoluteTimeGetCurrent()
         isRecording = true
+    }
+
+    /// Points the engine at the microphone chosen in settings.
+    ///
+    /// A missing device is not fatal: the user unplugged the headset, and recording from
+    /// the system default beats refusing to record at all. It is logged rather than
+    /// swallowed, because "why is it recording from the wrong mic" is otherwise invisible.
+    private func applyPreferredInputDevice(to input: AVAudioInputNode) {
+        guard let uid = Settings.shared.inputDeviceUID else { return }
+        do {
+            try AudioDevices.setInput(uid: uid, on: input.audioUnit)
+        } catch {
+            Log.audio.error("input device \(uid, privacy: .public) unavailable — \(error.localizedDescription, privacy: .public); falling back to system default")
+        }
     }
 
     /// Stops the engine and returns the finished WAV plus its duration.

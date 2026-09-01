@@ -48,6 +48,10 @@ private struct SettingsView: View {
     @State private var axAuthorized = RightCommandMonitor.hasAccessibilityPermission
     @State private var inputMonitoringAuthorized = RightCommandMonitor.hasInputMonitoringPermission
 
+    @State private var inputDeviceUID: String = Settings.shared.inputDeviceUID ?? ""
+    @State private var inputDevices: [AudioInputDevice] = AudioDevices.inputs()
+    @State private var systemDefaultInput: String? = AudioDevices.systemDefaultInputName()
+
     private let permissionTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     private let languages: [(code: String, name: String)] = [
@@ -105,6 +109,27 @@ private struct SettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            Section("Микрофон") {
+                Picker("Записывать с", selection: $inputDeviceUID) {
+                    Text("Системный по умолчанию").tag("")
+                    ForEach(inputDevices) { device in
+                        Text(device.name).tag(device.id)
+                    }
+                    // Keeps the selection valid — and visible — when the chosen device is
+                    // unplugged, instead of leaving the picker mysteriously blank.
+                    if selectedDeviceMissing {
+                        Text("Выбранный микрофон (не подключён)").tag(inputDeviceUID)
+                    }
+                }
+                .onChange(of: inputDeviceUID) { _, newValue in
+                    Settings.shared.inputDeviceUID = newValue.isEmpty ? nil : newValue
+                }
+
+                Text(inputDeviceCaption)
+                    .font(.caption2)
+                    .foregroundStyle(selectedDeviceMissing ? Color.orange : Color.secondary)
             }
 
             Section("OpenAI") {
@@ -264,7 +289,27 @@ private struct SettingsView: View {
             micAuthorized = AudioRecorder.microphoneAuthorization == .authorized
             axAuthorized = RightCommandMonitor.hasAccessibilityPermission
             inputMonitoringAuthorized = RightCommandMonitor.hasInputMonitoringPermission
+            // Cheap enough at 1.5 s and only while this window is open — it keeps the list
+            // honest when a headset is plugged in or a display is disconnected.
+            inputDevices = AudioDevices.inputs()
+            systemDefaultInput = AudioDevices.systemDefaultInputName()
         }
+    }
+
+    /// The stored UID no longer matches anything plugged in.
+    private var selectedDeviceMissing: Bool {
+        !inputDeviceUID.isEmpty && !inputDevices.contains { $0.id == inputDeviceUID }
+    }
+
+    private var inputDeviceCaption: String {
+        if selectedDeviceMissing {
+            return "Выбранный микрофон сейчас не подключён — запись пойдёт с системного входа."
+        }
+        if inputDeviceUID.isEmpty {
+            let name = systemDefaultInput ?? "не определён"
+            return "Сейчас это «\(name)». Системный вход не переключается сам, когда вы закрываете крышку ноутбука — если запись выходит пустой, проверьте его здесь."
+        }
+        return "Не зависит от системного входа: запись всегда идёт с выбранного микрофона."
     }
 
     private func hint(_ key: String, _ description: String) -> some View {
