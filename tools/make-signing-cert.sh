@@ -15,7 +15,7 @@ NAME="Whisperer Dev"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "$NAME"; then
-  echo "Сертификат «$NAME» уже есть — ничего делать не нужно."
+  echo "Сертификат «${NAME}» уже есть — ничего делать не нужно."
   exit 0
 fi
 
@@ -27,7 +27,7 @@ trap 'rm -rf "$TMP"' EXIT
 # format that `security import` understands.
 OPENSSL=/usr/bin/openssl
 
-echo "==> Генерация сертификата «$NAME» (10 лет)"
+echo "==> Генерация сертификата «${NAME}» (10 лет)"
 "$OPENSSL" req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
   -keyout "$TMP/key.pem" -out "$TMP/cert.pem" \
   -subj "/CN=$NAME/O=Whisperer/C=US" \
@@ -53,6 +53,6 @@ if security find-identity -v -p codesigning | grep -q "$NAME"; then
   echo "  tccutil reset ListenEvent com.serp1337.whisperer"
 else
   echo "Сертификат импортирован, но codesigning-личность не видна." >&2
-  echo "Откройте «Связку ключей», найдите «$NAME» и поставьте доверие для подписи кода." >&2
+  echo "Откройте «Связку ключей», найдите «${NAME}» и поставьте доверие для подписи кода." >&2
   exit 1
 fi
