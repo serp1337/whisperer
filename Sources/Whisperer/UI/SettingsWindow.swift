@@ -40,6 +40,8 @@ private struct SettingsView: View {
     @State private var keepHistory: Bool = Settings.shared.keepHistory
     @State private var historyLimit: Int = Settings.shared.historyLimit
     @State private var holdThreshold: Double = Settings.shared.holdThreshold
+    @State private var protectRecordingFromSpace: Bool = Settings.shared.protectRecordingFromSpace
+    @State private var hotkeyConfigurationMessage: String?
     @State private var launchAtLogin: Bool = LaunchAtLogin.isEnabled
     @State private var launchAtLoginError: String?
     @State private var savedKeyConfirmation = false
@@ -97,7 +99,7 @@ private struct SettingsView: View {
                 )
                 permissionRow(
                     title: "Универсальный доступ",
-                    caption: "чтобы вставлять текст в активное окно",
+                    caption: "чтобы обрабатывать горячую клавишу и вставлять текст",
                     granted: axAuthorized,
                     action: {
                         RightCommandMonitor.requestAccessibilityPermission()
@@ -212,6 +214,24 @@ private struct SettingsView: View {
                     .onChange(of: playSounds) { _, newValue in Settings.shared.playFeedbackSounds = newValue }
 
                 VStack(alignment: .leading, spacing: 2) {
+                    Toggle("Защищать запись от случайного Space", isOn: $protectRecordingFromSpace)
+                        .onChange(of: protectRecordingFromSpace) { _, newValue in
+                            Settings.shared.protectRecordingFromSpace = newValue
+                            DictationController.shared.refreshHotkeyConfiguration()
+                            hotkeyConfigurationMessage = DictationController.shared.hotkeyConfigurationMessage
+                        }
+                    Text("При удержании правого ⌘ дольше заданного порога Space не открывает Spotlight и не отменяет запись. Быстрый ⌘ + Space и левый ⌘ работают как обычно. При смене настройки отпустите ⌘ и Space.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let hotkeyConfigurationMessage {
+                    Text(hotkeyConfigurationMessage)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
                     Toggle("Запускать при входе в систему", isOn: $launchAtLogin)
                         .onChange(of: launchAtLogin) { _, newValue in
                             if let error = LaunchAtLogin.set(newValue) {
@@ -236,7 +256,10 @@ private struct SettingsView: View {
                     } maximumValueLabel: {
                         Text("1,0")
                     }
-                    .onChange(of: holdThreshold) { _, newValue in Settings.shared.holdThreshold = newValue }
+                    .onChange(of: holdThreshold) { _, newValue in
+                        Settings.shared.holdThreshold = newValue
+                        DictationController.shared.refreshHotkeyConfiguration()
+                    }
                     Text(String(format: "Нажатие короче %.2f с включает режим «без рук».", holdThreshold))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -277,7 +300,7 @@ private struct SettingsView: View {
                     hint("Зажать правый ⌘", "говорите, отпустите — текст вставится")
                     hint("Короткое нажатие правого ⌘", "режим «без рук»: ещё одно нажатие завершает")
                     hint("Escape", "отменить запись «без рук»")
-                    hint("⌘ + любая клавиша", "обычный шорткат, запись отменяется")
+                    hint("Правый ⌘ + клавиша", "шорткат отменяет запись; Space при включённой защите игнорируется после порога удержания")
                 }
                 .font(.callout)
             }
@@ -286,6 +309,7 @@ private struct SettingsView: View {
         .frame(width: 460)
         .frame(minHeight: 620)
         .onReceive(permissionTimer) { _ in
+            hotkeyConfigurationMessage = DictationController.shared.hotkeyConfigurationMessage
             micAuthorized = AudioRecorder.microphoneAuthorization == .authorized
             axAuthorized = RightCommandMonitor.hasAccessibilityPermission
             inputMonitoringAuthorized = RightCommandMonitor.hasInputMonitoringPermission

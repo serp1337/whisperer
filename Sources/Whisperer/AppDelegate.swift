@@ -137,8 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 guard RightCommandMonitor.hasAllPermissions else { return }
                 // Re-arm the tap: one created before Input Monitoring was granted stays deaf.
-                DictationController.shared.stopMonitoring()
-                guard DictationController.shared.startMonitoring() else { return }
+                DictationController.shared.refreshHotkeyConfiguration(forceReinstall: true)
+                guard DictationController.shared.isMonitoring else { return }
 
                 Log.app.info("permissions complete, event tap re-armed")
                 timer.invalidate()

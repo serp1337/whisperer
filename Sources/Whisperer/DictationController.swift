@@ -14,7 +14,14 @@ final class DictationController {
     static let shared = DictationController()
 
     private(set) var state: DictationState = .idle {
-        didSet { if state != oldValue { onStateChange?(state) } }
+        didSet {
+            if case .recording(let handsFree) = state {
+                monitor.setRecordingState(active: true, handsFree: handsFree)
+            } else {
+                monitor.setRecordingState(active: false, handsFree: false)
+            }
+            if state != oldValue { onStateChange?(state) }
+        }
     }
 
     /// Observed by the status item and the overlay.
@@ -53,6 +60,11 @@ final class DictationController {
     }
 
     var isMonitoring: Bool { monitor.isRunning }
+    var hotkeyConfigurationMessage: String? { monitor.configurationMessage }
+
+    func refreshHotkeyConfiguration(forceReinstall: Bool = false) {
+        monitor.refreshConfiguration(forceReinstall: forceReinstall)
+    }
 
     // MARK: - Hotkey handling
 
@@ -77,7 +89,6 @@ final class DictationController {
             case .recording(handsFree: false):
                 // Too short to be push-to-talk: keep the mic open until the next tap.
                 state = .recording(handsFree: true)
-                monitor.isHandsFreeActive = true
                 Sound.play(.handsFree)
             case .recording(handsFree: true):
                 finishRecording()
@@ -114,7 +125,6 @@ final class DictationController {
         do {
             try recorder.start()
             state = .recording(handsFree: handsFree)
-            monitor.isHandsFreeActive = handsFree
             Sound.play(.start)
             Log.audio.info("recording started")
         } catch {
@@ -123,14 +133,14 @@ final class DictationController {
     }
 
     private func cancelRecording() {
+        monitor.setRecordingState(active: false, handsFree: false)
         recorder.cancel()
-        monitor.isHandsFreeActive = false
         state = .idle
         Sound.play(.cancel)
     }
 
     private func finishRecording() {
-        monitor.isHandsFreeActive = false
+        monitor.setRecordingState(active: false, handsFree: false)
 
         guard let take = recorder.stop() else {
             state = .idle
