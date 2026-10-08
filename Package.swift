@@ -9,6 +9,11 @@ let package = Package(
             name: "Whisperer",
             path: "Sources/Whisperer",
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "WhispererTests",
+            dependencies: ["Whisperer"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
 )

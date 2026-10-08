@@ -9,8 +9,9 @@ private let NX_DEVICELCMDKEYMASK: UInt64 = 0x0000_0008
 private let NX_DEVICERCMDKEYMASK: UInt64 = 0x0000_0010
 
 private let kVKEscape: Int64 = 53
+private let kVKSpace: Int64 = 49
 
-enum HotkeyEvent {
+enum HotkeyEvent: Equatable {
     /// Right ⌘ went down — start capturing immediately so nothing is clipped.
     case pressed
     /// Right ⌘ went up after being held longer than the hold threshold.
@@ -24,24 +25,57 @@ enum HotkeyEvent {
 
 /// Watches the right ⌘ key through a session-level `CGEventTap`.
 ///
-/// The tap is passive (`.listenOnly`), so ⌘-shortcuts keep working normally; we only
-/// notice that the key moved. Requires Accessibility permission.
+/// Observation is passive with protection off. Active filtering uses a dedicated
+/// keyboard run loop, with short locked snapshots shared with the coordinator.
 final class RightCommandMonitor {
     typealias Handler = (HotkeyEvent) -> Void
 
-    private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
+    private let driver: KeyboardEventTapDriving
+    private let stateLock = NSRecursiveLock()
+    private var installedMode: CGEventTapOptions?
+    private var monitoringRequested = false
+    private var configurationDirty = false
+    private var refreshQueued = false
+    private var protectionRequested: Bool
+    private var holdThreshold: TimeInterval
+    private var configurationError: String?
+    private var reconcileModifiers = false
     private let handler: Handler
+    private let settings: Settings
 
     private var isRightCommandDown = false
-    private var pressStartedAt: CFAbsoluteTime = 0
+    private var pressStartedAt: CGEventTimestamp = 0
     /// Set when another key is struck while right ⌘ is held: the user meant a shortcut.
     private var pressWasConsumedByShortcut = false
+    /// Keep repeats and key-up paired with a suppressed Space, even after ⌘ is released.
+    private var isSpaceSuppressed = false
+    /// Set only after the recorder starts successfully, cleared when recording ends.
+    private var isRecordingActive = false
     /// True while a hands-free (toggle) session is running, set by the coordinator.
-    var isHandsFreeActive = false
+    private var isHandsFreeActive = false
 
-    init(handler: @escaping Handler) {
+    init(settings: Settings = .shared,
+         driver: KeyboardEventTapDriving = KeyboardEventTap(),
+         handler: @escaping Handler) {
+        self.settings = settings
+        self.driver = driver
         self.handler = handler
+        protectionRequested = settings.protectRecordingFromSpace
+        holdThreshold = settings.holdThreshold
+    }
+
+    /// The coordinator publishes both fields atomically after recording starts/stops.
+    func setRecordingState(active: Bool, handsFree: Bool) {
+        withState {
+            isRecordingActive = active
+            isHandsFreeActive = active && handsFree
+        }
+    }
+
+    private func withState<T>(_ work: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return work()
     }
 
     // MARK: - Permissions
@@ -49,8 +83,7 @@ final class RightCommandMonitor {
     // Two separate grants, easy to confuse:
     //   Input Monitoring — lets the event tap *see* key events. Without it the tap
     //                      installs but never fires.
-    //   Accessibility    — lets us *post* the synthetic ⌘V. Without it recording works
-    //                      and the text silently never lands.
+    //   Accessibility    — lets the active tap suppress Space and lets us post ⌘V.
 
     static var hasAccessibilityPermission: Bool {
         AXIsProcessTrusted()
@@ -92,68 +125,155 @@ final class RightCommandMonitor {
 
     @discardableResult
     func start() -> Bool {
-        guard eventTap == nil else { return true }
-
-        let mask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
-        let context = Unmanaged.passUnretained(self).toOpaque()
-
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: CGEventMask(mask),
-            callback: { _, type, event, refcon in
-                guard let refcon else { return Unmanaged.passUnretained(event) }
-                let monitor = Unmanaged<RightCommandMonitor>.fromOpaque(refcon).takeUnretainedValue()
-                monitor.handle(type: type, event: event)
-                return Unmanaged.passUnretained(event)
-            },
-            userInfo: context
-        ) else {
-            return false
+        driver.sync { [self] in
+            withState {
+                if monitoringRequested && installedMode != nil { return true }
+                monitoringRequested = true
+                protectionRequested = settings.protectRecordingFromSpace
+                holdThreshold = settings.holdThreshold
+                configurationDirty = true
+                applyConfigurationIfIdle()
+                return installedMode != nil
+            }
         }
+    }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+    /// Mode changes wait for an in-flight gesture and captured Space to finish.
+    func refreshConfiguration(forceReinstall: Bool = false) {
+        driver.sync { [self] in
+            withState {
+                protectionRequested = settings.protectRecordingFromSpace
+                holdThreshold = settings.holdThreshold
+                configurationDirty = true
+                if forceReinstall { reinstallRequested = true }
+                applyConfigurationIfIdle()
+            }
+        }
+    }
 
-        eventTap = tap
-        runLoopSource = source
-        return true
+    private var reinstallRequested = false
+
+    private var canReplaceTap: Bool { !isRightCommandDown && !isSpaceSuppressed }
+
+    private func applyConfigurationIfIdle() {
+        guard monitoringRequested, configurationDirty, canReplaceTap else { return }
+        let desired: CGEventTapOptions = protectionRequested ? .defaultTap : .listenOnly
+        configurationDirty = false
+        let force = reinstallRequested
+        reinstallRequested = false
+        guard desired != installedMode || force else {
+            configurationError = nil
+            return
+        }
+        let callback: (CGEventType, CGEvent) -> Bool = { [weak self] type, event in
+            self?.handle(type: type, event: event) ?? false
+        }
+        if driver.install(options: desired, handler: callback) {
+            installedMode = desired
+            configurationError = nil
+            return
+        }
+        // A failed active install must not remove the baseline dictation path.
+        if desired == .defaultTap {
+            if installedMode != .listenOnly {
+                driver.remove()
+                installedMode = nil
+                if driver.install(options: .listenOnly, handler: callback) { installedMode = .listenOnly }
+            }
+            configurationError = "Защита Space недоступна — проверьте универсальный доступ."
+        } else {
+            // Do not leave active interception enabled after an OFF request fails.
+            driver.remove()
+            installedMode = nil
+            configurationError = "Не удалось включить горячую клавишу — проверьте доступы."
+        }
     }
 
     func stop() {
-        if let tap = eventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            CFMachPortInvalidate(tap)
+        driver.sync { [self] in
+            withState {
+                monitoringRequested = false
+                driver.remove()
+                installedMode = nil
+                configurationDirty = false
+                reinstallRequested = false
+                configurationError = nil
+                isRightCommandDown = false
+                pressWasConsumedByShortcut = false
+                isSpaceSuppressed = false
+                reconcileModifiers = false
+            }
         }
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        eventTap = nil
-        runLoopSource = nil
-        isRightCommandDown = false
     }
 
-    var isRunning: Bool { eventTap != nil }
+    var isRunning: Bool { withState { installedMode != nil } }
+
+    var configurationMessage: String? {
+        withState {
+            if let configurationError { return configurationError }
+            if configurationDirty && !canReplaceTap {
+                return "Настройка применится после отпускания ⌘ и Space."
+            }
+            return nil
+        }
+    }
 
     // MARK: - Event handling
 
-    private func handle(type: CGEventType, event: CGEvent) {
-        // The system disables a tap that takes too long or when the user hits certain
-        // security-sensitive input; re-arm it instead of silently going deaf.
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
-            return
+    /// Returns true only when the event must be removed from the system event stream.
+    func handle(type: CGEventType, event: CGEvent) -> Bool {
+        let suppress = withState { () -> Bool in
+            guard monitoringRequested else { return false }
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                // Keep the captured key paired through re-arm; its repeat is not a
+                // new shortcut. The next keyboard event reconciles missed modifiers.
+                reconcileModifiers = true
+                driver.reenable()
+                return false
+            }
+            if reconcileModifiers && (type == .keyDown || type == .keyUp || type == .flagsChanged) {
+                reconcileModifiers = false
+                let rightDown = (event.flags.rawValue & NX_DEVICERCMDKEYMASK) != 0
+                if isRightCommandDown && !rightDown { handleFlagsChanged(event) }
+                if !isRightCommandDown && rightDown && type != .flagsChanged {
+                    // A press missed during interruption cannot begin a take halfway through.
+                    isRightCommandDown = true
+                    pressWasConsumedByShortcut = true
+                }
+            }
+            switch type {
+            case .flagsChanged:
+                handleFlagsChanged(event)
+            case .keyDown:
+                return handleKeyDown(event)
+            case .keyUp:
+                if event.getIntegerValueField(.keyboardEventKeycode) == kVKSpace, isSpaceSuppressed {
+                    isSpaceSuppressed = false
+                    return true
+                }
+            default:
+                break
+            }
+            return false
         }
+        schedulePendingConfiguration()
+        return suppress
+    }
 
-        switch type {
-        case .flagsChanged:
-            handleFlagsChanged(event)
-        case .keyDown:
-            handleKeyDown(event)
-        default:
-            break
+    private func schedulePendingConfiguration() {
+        let shouldEnqueue = withState { () -> Bool in
+            guard configurationDirty, canReplaceTap, !refreshQueued else { return false }
+            refreshQueued = true
+            return true
+        }
+        guard shouldEnqueue else { return }
+        // Run after the callback returns; never replace a tap from its own callback.
+        driver.enqueue { [weak self] in
+            guard let self else { return }
+            self.withState {
+                self.refreshQueued = false
+                self.applyConfigurationIfIdle()
+            }
         }
     }
 
@@ -169,7 +289,7 @@ final class RightCommandMonitor {
                 return
             }
             pressWasConsumedByShortcut = false
-            pressStartedAt = CFAbsoluteTimeGetCurrent()
+            pressStartedAt = event.timestamp
             dispatch(.pressed)
         } else {
             guard !pressWasConsumedByShortcut else {
@@ -177,8 +297,8 @@ final class RightCommandMonitor {
                 dispatch(.aborted)
                 return
             }
-            let duration = CFAbsoluteTimeGetCurrent() - pressStartedAt
-            if duration >= Settings.shared.holdThreshold {
+            let duration = pressDuration(at: event.timestamp)
+            if duration >= holdThreshold {
                 dispatch(.releasedAfterHold(duration: duration))
             } else {
                 dispatch(.tapped)
@@ -186,13 +306,34 @@ final class RightCommandMonitor {
         }
     }
 
-    private func handleKeyDown(_ event: CGEvent) {
+    private func handleKeyDown(_ event: CGEvent) -> Bool {
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+
+        if keyCode == kVKSpace {
+            if isSpaceSuppressed {
+                if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return true }
+                // A fresh press proves the old key was released even if key-up was lost.
+                isSpaceSuppressed = false
+            }
+
+            let otherModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskSecondaryFn]
+            let onlyRightCommand = (event.flags.rawValue & NX_DEVICERCMDKEYMASK) != 0
+                && (event.flags.rawValue & NX_DEVICELCMDKEYMASK) == 0
+                && event.flags.intersection(otherModifiers).isEmpty
+            if protectionRequested, installedMode == .defaultTap,
+               isRecordingActive, !isHandsFreeActive,
+               isRightCommandDown, !pressWasConsumedByShortcut, onlyRightCommand,
+               pressDuration(at: event.timestamp) >= holdThreshold,
+               event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                isSpaceSuppressed = true
+                return true
+            }
+        }
 
         // Escape bails out of a hands-free session.
         if keyCode == kVKEscape, isHandsFreeActive {
             dispatch(.aborted)
-            return
+            return false
         }
 
         // A key struck while right ⌘ is down means this was ⌘-something all along.
@@ -200,6 +341,14 @@ final class RightCommandMonitor {
             pressWasConsumedByShortcut = true
             dispatch(.aborted)
         }
+        return false
+    }
+
+    private func pressDuration(at timestamp: CGEventTimestamp) -> TimeInterval {
+        // Recorder startup runs on the main thread and can delay event delivery.
+        // Measure when the keys moved, not when the event tap handles their events.
+        guard timestamp >= pressStartedAt else { return 0 }
+        return TimeInterval(timestamp - pressStartedAt) / 1_000_000_000
     }
 
     private func dispatch(_ event: HotkeyEvent) {

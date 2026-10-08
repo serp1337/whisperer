@@ -38,7 +38,7 @@ enum OutputMode: String, CaseIterable, Identifiable {
 final class Settings {
     static let shared = Settings()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     private enum Key {
         static let model = "model"
@@ -49,6 +49,7 @@ final class Settings {
         static let playFeedbackSounds = "playFeedbackSounds"
         static let restoreClipboard = "restoreClipboard"
         static let holdThreshold = "holdThreshold"
+        static let protectRecordingFromSpace = "protectRecordingFromSpace"
         static let minimumDuration = "minimumDuration"
         static let trimTrailingNewline = "trimTrailingNewline"
         static let concealFromClipboardHistory = "concealFromClipboardHistory"
@@ -57,7 +58,8 @@ final class Settings {
         static let historyLimit = "historyLimit"
     }
 
-    private init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         defaults.register(defaults: [
             Key.model: TranscriptionModel.whisper1.rawValue,
             Key.inputDeviceUID: "",      // empty = follow the system default input
@@ -67,6 +69,7 @@ final class Settings {
             Key.playFeedbackSounds: true,
             Key.restoreClipboard: true,
             Key.holdThreshold: 0.35,
+            Key.protectRecordingFromSpace: false,
             Key.minimumDuration: 0.4,
             Key.trimTrailingNewline: true,
             Key.concealFromClipboardHistory: true,
@@ -131,6 +134,12 @@ final class Settings {
     var holdThreshold: TimeInterval {
         get { defaults.double(forKey: Key.holdThreshold) }
         set { defaults.set(newValue, forKey: Key.holdThreshold) }
+    }
+
+    /// Suppress Space during an established push-to-talk recording.
+    var protectRecordingFromSpace: Bool {
+        get { defaults.bool(forKey: Key.protectRecordingFromSpace) }
+        set { defaults.set(newValue, forKey: Key.protectRecordingFromSpace) }
     }
 
     /// Recordings shorter than this are discarded instead of being uploaded.

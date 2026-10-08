@@ -14,9 +14,11 @@
 что запускать такое из непроверенного источника не стоит — ни это, ни любое другое.
 
 Поэтому оно распространяется исходниками, а не собранным бинарником: сборка занимает
-один прогон скрипта, а весь код, работающий с клавиатурой, лежит в одном файле —
-[RightCommandMonitor.swift](Sources/Whisperer/Hotkey/RightCommandMonitor.swift), 190 строк.
-Прочитайте его перед тем, как выдавать доступ. Разбор того, что и куда уходит, —
+один прогон скрипта. Логика клавиш находится в
+[RightCommandMonitor.swift](Sources/Whisperer/Hotkey/RightCommandMonitor.swift),
+а системный обработчик и его поток — в
+[KeyboardEventTap.swift](Sources/Whisperer/Hotkey/KeyboardEventTap.swift).
+Прочитайте их перед тем, как выдавать доступ. Разбор того, что и куда уходит, —
 в [SECURITY.md](SECURITY.md).
 
 Коротко: наружу идёт только аудио в OpenAI, больше никаких сетевых обращений в
@@ -29,10 +31,51 @@
 | Зажать правый ⌘ и говорить | Запись идёт, пока клавиша зажата. Отпустили — распознавание и вставка |
 | Короткое нажатие правого ⌘ | Режим «без рук»: микрофон остаётся включён, следующее нажатие завершает |
 | Escape во время «без рук» | Отмена, ничего не отправляется |
-| Правый ⌘ + любая клавиша | Обычный шорткат — запись отменяется, ничего не ломается |
+| Правый ⌘ + клавиша | Обычный шорткат — запись отменяется; исключение для Space описано ниже |
+| Space во время удержания правого ⌘ | При включённой защите и после порога удержания игнорируется, запись продолжается |
+
+Опция **«Защищать запись от случайного Space»** находится в настройках → «Поведение».
+По умолчанию выключена, переключается без перезапуска; смена режима обработчика
+ждёт отпускания правого ⌘ и перехваченного Space. Защита действует только при
+успешно начатой записи с удержанием правого ⌘ дольше заданного порога (по умолчанию
+0,35 с). Быстрый правый ⌘ + Space, левый ⌘ + Space и сочетания с дополнительными
+модификаторами остаются обычными шорткатами. В режиме «без рук» защита не действует.
 
 Левый ⌘ не трогается вообще: приложение различает клавиши по device-dependent
 битам в `CGEventFlags`, а не по общему флагу `.maskCommand`.
+
+## Space-protection validation
+
+Hold duration uses keyboard event timestamps, so delayed event delivery does not
+turn a quick shortcut into a held gesture.
+The tap runs on a dedicated keyboard thread and is passive while protection is
+off. Mode changes wait for the current Command/Space gesture to finish. Re-arming
+a disabled tap preserves captured Space repeats; a fresh press recovers from a
+missed Space release.
+
+Start with `Sources/Whisperer/Hotkey/RightCommandMonitor.swift` and
+`Sources/Whisperer/Hotkey/KeyboardEventTap.swift` for the implementation, and
+`Tests/WhispererTests/RightCommandMonitorTests.swift` for regression cases.
+Run `./test.sh`: the 30 tests cover synthetic event handling, preferences, mode
+transitions, interruption recovery, and a real worker run loop while the main
+thread waits. They do not install a system event tap, record audio, or call the
+transcription API. Physical Spotlight behavior and permission recovery still
+require manual validation.
+
+1. Build with `./build.sh`, quit the running Whisperer from its menu, then launch
+   `build/Whisperer.app`. Opening another copy while one is running only shows the
+   existing copy's settings.
+2. Enable **«Защищать запись от случайного Space»** under **«Поведение»**. Hold
+   right ⌘ beyond the configured threshold, dictate, press Space, and release ⌘.
+   Spotlight must stay closed and the entire take must be transcribed normally.
+3. Check quick right ⌘ + Space immediately after launch, and left ⌘ + Space, still
+   open Spotlight; right ⌘ + C
+   and combinations with extra modifiers must retain their normal behavior.
+4. Hold Space during a protected take, release ⌘ before Space, then release Space.
+   There must be no Spotlight activation or stray repeated spaces; typing Space
+   afterward must work normally.
+5. Turn protection off and confirm the original right ⌘ + Space behavior returns.
+   Turn it on again and relaunch to confirm the setting persists.
 
 ## Установка
 
@@ -86,7 +129,7 @@ TCC проверяет только совпадение requirement.
 |---|---|---|
 | Микрофон | записывать голос | запись не стартует |
 | **Мониторинг ввода** | замечать нажатие правого ⌘ | tap ставится, но события не приходят |
-| **Универсальный доступ** | вставлять текст (синтетический ⌘V) | текст распознан, но молча не вставляется |
+| **Универсальный доступ** | перехватывать Space и вставлять текст | защита Space недоступна; монитор возвращается к пассивному режиму, текст можно вставить из буфера |
 
 Все три — в Системных настройках → Конфиденциальность и безопасность.
 Приложение подхватывает их без перезапуска и показывает статус в «Настройках…».
@@ -153,6 +196,8 @@ AES-GCM ключом из связки ключей — файл сам по с�
 - **Возвращать прежний буфер** — вставка идёт через ⌘V, поэтому буфер на секунду
   занимается текстом; по умолчанию прежнее содержимое возвращается обратно.
 - **Порог удержания** — граница между «зажал» и «тапнул», по умолчанию 0,35 с.
+- **Защищать запись от случайного Space** — блокировать Spotlight и сохранять
+  запись при случайном Space после порога удержания; по умолчанию выключено.
 
 ## Как устроено
 
@@ -161,7 +206,8 @@ Sources/Whisperer/
 ├── main.swift                      точка входа, NSApplication
 ├── AppDelegate.swift               сборка зависимостей, ожидание доступов
 ├── DictationController.swift       конечный автомат: idle → recording → transcribing
-├── Hotkey/RightCommandMonitor      CGEventTap на flagsChanged, различение левого/правого ⌘
+├── Hotkey/RightCommandMonitor      жест правого ⌘ и защита Space
+├── Hotkey/KeyboardEventTap         CGEventTap и отдельный поток клавиатуры
 ├── Audio/AudioRecorder             AVAudioEngine → 16 кГц моно WAV
 ├── Transcription/WhisperClient     multipart-загрузка в /v1/audio/transcriptions
 ├── Output/TextInjector             буфер обмена + синтетический ⌘V
@@ -180,9 +226,15 @@ Sources/Whisperer/
 ⌘V отправляется из `CGEventSource(stateID: .privateState)`, чтобы реально
 зажатый модификатор не превратил его в ⌘⇧V.
 
-**Пассивный event tap.** `.listenOnly` означает, что события не перехватываются,
-а только наблюдаются — все ваши ⌘-шорткаты продолжают работать. Система умеет
-отключать tap по таймауту, поэтому монитор переподнимает его сам.
+**Режим event tap.** При выключенной защите используется пассивный `.listenOnly`,
+при включённой — `.defaultTap`, который может подавлять Space. Обработчик работает
+в отдельном потоке, не ожидающем главный поток и запуск микрофона. Вместе с
+перехваченным нажатием подавляются повторы и отпускание, даже если ⌘ уже отпущен.
+Смена режима ждёт завершения жеста. При отключении tap системой монитор
+перевключает его, сохраняя состояние перехваченного Space. Новое нажатие без
+признака повтора сбрасывает это состояние, если предыдущее отпускание было потеряно.
+Если активный tap создать не удалось, остаётся пассивный монитор, а настройки
+показывают сообщение о недоступной защите.
 
 **Полинг доступа вместо перезапуска.** macOS выдаёт Accessibility без
 перезапуска процесса, но `CGEvent.tapCreate` до этого возвращает `nil` — поэтому
