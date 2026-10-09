@@ -77,6 +77,19 @@ require manual validation.
 5. Turn protection off and confirm the original right ⌘ + Space behavior returns.
    Turn it on again and relaunch to confirm the setting persists.
 
+## Recording HUD regression test
+
+Run `./test-overlay.sh` from a logged-in macOS GUI session. It compiles the actual
+`OverlayWindow.swift` with an offscreen panel and no recorder, event tap, or API
+client. Five scenarios cover restarting before/during idle fades, an error fade,
+and normal hiding. Overlap cases wait for an observed in-flight fade and fail if
+they miss it, so no manual attempt to reproduce the timing is needed.
+
+To check that the test detects the original bug, pass an earlier source file as
+its only argument: `./test-overlay.sh /path/to/old/OverlayWindow.swift`.
+The race regression should fail on the old implementation. This harness is separate
+from `./test.sh`; neither proves every full-screen, Spaces, or multi-display case.
+
 ## Установка
 
 Нужны macOS 14+ и Command Line Tools (`xcode-select --install`). Xcode не нужен.

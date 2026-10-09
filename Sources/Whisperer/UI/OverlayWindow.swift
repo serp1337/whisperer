@@ -7,6 +7,7 @@ final class OverlayWindow {
     private let panel: NSPanel
     private let contentView: OverlayContentView
     private var hideWork: DispatchWorkItem?
+    private var presentationID = UUID()
 
     init() {
         contentView = OverlayContentView(frame: NSRect(x: 0, y: 0, width: 260, height: 56))
@@ -29,7 +30,9 @@ final class OverlayWindow {
     }
 
     func apply(_ state: DictationState) {
+        presentationID = UUID()
         hideWork?.cancel()
+        hideWork = nil
 
         switch state {
         case .idle:
@@ -67,13 +70,18 @@ final class OverlayWindow {
     }
 
     private func hide(after delay: TimeInterval) {
+        let presentationID = self.presentationID
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, self.presentationID == presentationID else { return }
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.2
                 self.panel.animator().alphaValue = 0
             } completionHandler: { [weak self] in
-                self?.panel.orderOut(nil)
+                // AppKit invokes completion on main, including for cancelled animations.
+                MainActor.assumeIsolated {
+                    guard let self, self.presentationID == presentationID else { return }
+                    self.panel.orderOut(nil)
+                }
             }
         }
         hideWork = work
