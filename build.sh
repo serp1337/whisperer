@@ -8,13 +8,16 @@ cd "$(dirname "$0")"
 APP_NAME="Whisperer"
 CONFIG="${CONFIG:-release}"
 BUILD_DIR=".build/${CONFIG}"
-APP_BUNDLE="build/${APP_NAME}.app"
+# `.noindex` keeps Spotlight from listing this copy next to the one in /Applications.
+APP_BUNDLE="build/app.noindex/${APP_NAME}.app"
 
 echo "==> Компиляция (${CONFIG})"
 swift build -c "${CONFIG}"
 
 echo "==> Сборка бандла"
 rm -rf "${APP_BUNDLE}"
+# Builds before app.noindex/ went straight into build/. Spotlight still lists that copy.
+rm -rf "build/${APP_NAME}.app"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
 

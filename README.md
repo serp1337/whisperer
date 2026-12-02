@@ -63,7 +63,7 @@ transcription API. Physical Spotlight behavior and permission recovery still
 require manual validation.
 
 1. Build with `./build.sh`, quit the running Whisperer from its menu, then launch
-   `build/Whisperer.app`. Opening another copy while one is running only shows the
+   `build/app.noindex/Whisperer.app`. Opening another copy while one is running only shows the
    existing copy's settings.
 2. Enable **«Защищать запись от случайного Space»** under **«Поведение»**. Hold
    right ⌘ beyond the configured threshold, dictate, press Space, and release ⌘.
@@ -81,9 +81,12 @@ require manual validation.
 
 Run `./test-overlay.sh` from a logged-in macOS GUI session. It compiles the actual
 `OverlayWindow.swift` with an offscreen panel and no recorder, event tap, or API
-client. Five scenarios cover restarting before/during idle fades, an error fade,
-and normal hiding. Overlap cases wait for an observed in-flight fade and fail if
-they miss it, so no manual attempt to reproduce the timing is needed.
+client. Six scenarios cover restarting before/during idle fades, an error fade,
+normal hiding, and recovery when WindowServer pins the panel to an inactive Space.
+Overlap cases wait for an observed in-flight fade and fail if they miss it, so no
+manual attempt to reproduce the timing is needed. The Space scenario uses private
+WindowServer calls and needs a second desktop Space; without one it is reported as
+skipped, not passed.
 
 To check that the test detects the original bug, pass an earlier source file as
 its only argument: `./test-overlay.sh /path/to/old/OverlayWindow.swift`.
@@ -103,7 +106,7 @@ from `./test.sh`; neither proves every full-screen, Spaces, or multi-display cas
 Затем сборка:
 
 ```bash
-./build.sh && cp -R build/Whisperer.app /Applications/ && open /Applications/Whisperer.app
+./build.sh && cp -R build/app.noindex/Whisperer.app /Applications/ && open /Applications/Whisperer.app
 ```
 
 `build.sh` компилирует через SPM, собирает бандл вручную и подписывает. Без

@@ -1,18 +1,25 @@
 import AppKit
+import os
+
+// Declared here rather than through `Log` so test-overlay.sh can compile this file alone.
+private let overlayLog = Logger(subsystem: "com.serp1337.whisperer", category: "app")
 
 /// A small non-activating HUD near the bottom of the active screen that shows whether
 /// the mic is hot, how loud you are, and what went wrong.
 @MainActor
 final class OverlayWindow {
-    private let panel: NSPanel
+    private var panel: NSPanel
     private let contentView: OverlayContentView
     private var hideWork: DispatchWorkItem?
     private var presentationID = UUID()
 
     init() {
         contentView = OverlayContentView(frame: NSRect(x: 0, y: 0, width: 260, height: 56))
+        panel = Self.makePanel(contentView: contentView)
+    }
 
-        panel = NSPanel(
+    private static func makePanel(contentView: NSView) -> NSPanel {
+        let panel = NSPanel(
             contentRect: contentView.frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -27,6 +34,7 @@ final class OverlayWindow {
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.alphaValue = 0
+        return panel
     }
 
     func apply(_ state: DictationState) {
@@ -63,6 +71,14 @@ final class OverlayWindow {
     private func show() {
         reposition()
         panel.orderFrontRegardless()
+        if !panel.isOnActiveSpace {
+            // WindowServer sometimes drops `.canJoinAllSpaces` and pins the panel to one
+            // Space: it then fades in on a Space the user is not looking at. Changing the
+            // collection behavior does not undo that, so the panel is rebuilt.
+            overlayLog.error("HUD panel stuck off the active Space, rebuilding it")
+            rebuildPanel()
+            overlayLog.info("HUD panel rebuilt, on active Space now: \(self.panel.isOnActiveSpace, privacy: .public)")
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.12
             panel.animator().alphaValue = 1
@@ -86,6 +102,15 @@ final class OverlayWindow {
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func rebuildPanel() {
+        let stale = panel
+        stale.orderOut(nil)
+        stale.contentView = nil
+        panel = Self.makePanel(contentView: contentView)
+        reposition()
+        panel.orderFrontRegardless()
     }
 
     private func reposition() {
