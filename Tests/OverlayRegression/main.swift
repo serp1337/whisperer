@@ -50,7 +50,45 @@ private enum Scenario: String, CaseIterable {
     case beforeFade = "restart-before-fade"
     case errorFade = "restart-during-error-fade"
     case normalHide = "normal-idle-hide"
+    case stuckSpace = "recover-panel-pinned-to-other-space"
 }
+
+// Private WindowServer calls, used only to put the panel into the broken state seen in
+// the field: pinned to one inactive Space despite `.canJoinAllSpaces`.
+private typealias CGSConnection = Int32
+@_silgen_name("CGSMainConnectionID") private func CGSMainConnectionID() -> CGSConnection
+@_silgen_name("CGSGetActiveSpace") private func CGSGetActiveSpace(_ cid: CGSConnection) -> Int
+@_silgen_name("CGSCopySpacesForWindows")
+private func CGSCopySpacesForWindows(_ cid: CGSConnection, _ mask: Int32, _ windows: CFArray) -> CFArray
+@_silgen_name("CGSCopyManagedDisplaySpaces") private func CGSCopyManagedDisplaySpaces(_ cid: CGSConnection) -> CFArray
+@_silgen_name("CGSAddWindowsToSpaces")
+private func CGSAddWindowsToSpaces(_ cid: CGSConnection, _ windows: CFArray, _ spaces: CFArray)
+@_silgen_name("CGSRemoveWindowsFromSpaces")
+private func CGSRemoveWindowsFromSpaces(_ cid: CGSConnection, _ windows: CFArray, _ spaces: CFArray)
+
+/// Returns false when there is no second user Space to pin the panel to.
+@MainActor
+private func pinToInactiveSpace(_ panel: NSPanel) -> Bool {
+    let cid = CGSMainConnectionID()
+    let active = CGSGetActiveSpace(cid)
+    let displays = CGSCopyManagedDisplaySpaces(cid) as? [[String: Any]] ?? []
+    let userSpaces = displays.flatMap { $0["Spaces"] as? [[String: Any]] ?? [] }
+        .filter { ($0["type"] as? Int) == 0 }
+        .compactMap { $0["ManagedSpaceID"] as? Int }
+    guard let target = userSpaces.first(where: { $0 != active }) else { return false }
+    let windows = [panel.windowNumber] as CFArray
+    let current = CGSCopySpacesForWindows(cid, 7, windows) as? [Int] ?? []
+    CGSAddWindowsToSpaces(cid, windows, [target] as CFArray)
+    CGSRemoveWindowsFromSpaces(cid, windows, current.filter { $0 != target } as CFArray)
+    return true
+}
+
+@MainActor
+private func spaces(of panel: NSPanel) -> [Int] {
+    CGSCopySpacesForWindows(CGSMainConnectionID(), 7, [panel.windowNumber] as CFArray) as? [Int] ?? []
+}
+
+private struct Skipped: Error {}
 
 @MainActor
 private func run(_ scenario: Scenario) async throws {
@@ -60,6 +98,27 @@ private func run(_ scenario: Scenario) async throws {
     defer { panel.orderOut(nil) }
     try await waitUntil("initial recording never became visible") {
         panel.isVisible && panel.alphaValue > 0.99
+    }
+
+    if scenario == .stuckSpace {
+        overlay.apply(.idle)
+        try await waitUntil("idle did not hide the window") { !panel.isVisible }
+        guard pinToInactiveSpace(panel) else { throw Skipped() }
+        // Fails here, not in the production check, if a later macOS ignores the pin.
+        try require(spaces(of: panel).count == 1 && !spaces(of: panel).contains(CGSGetActiveSpace(CGSMainConnectionID())),
+                    "test setup could not pin the panel to an inactive Space: \(spaces(of: panel))")
+        overlay.apply(.recording(handsFree: false))
+        guard let shown = ProbePanel.latest else { throw Failure(description: "no panel shown") }
+        defer { shown.orderOut(nil) }
+        try require(shown !== panel, "stuck panel was reused instead of rebuilt")
+        try require(shown.isOnActiveSpace && shown.isVisible,
+                    "rebuilt panel is not on the active Space")
+        // WindowServer reports Space membership of a new window with a short delay.
+        try await waitUntil("rebuilt panel never joined the active Space: \(spaces(of: shown))") {
+            spaces(of: shown).contains(CGSGetActiveSpace(CGSMainConnectionID()))
+        }
+        try await waitUntil("rebuilt panel never became opaque") { shown.alphaValue > 0.99 }
+        return
     }
 
     overlay.apply(scenario == .errorFade ? .error("test error") : .idle)
@@ -100,16 +159,21 @@ private func start() {
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
         var failures = 0
+        var skipped = 0
         for scenario in Scenario.allCases {
             do {
                 try await run(scenario)
                 print("PASS \(scenario.rawValue)")
+            } catch is Skipped {
+                skipped += 1
+                print("SKIP \(scenario.rawValue): needs a second desktop Space")
             } catch {
                 failures += 1
                 print("FAIL \(scenario.rawValue): \(error)")
             }
         }
-        print("\(Scenario.allCases.count - failures)/\(Scenario.allCases.count) AppKit scenarios passed")
+        let passed = Scenario.allCases.count - failures - skipped
+        print("\(passed)/\(Scenario.allCases.count) AppKit scenarios passed, \(skipped) skipped")
         exit(failures == 0 ? 0 : 1)
     }
     app.run()
